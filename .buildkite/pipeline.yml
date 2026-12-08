@@ -1,0 +1,30 @@
+# Redash CI — Buildkite pipeline.
+# Each step is self-contained: it installs the exact toolchain the project pins
+# (.nvmrc -> Node 24, package.json -> pnpm 10.30.3, ci.yml -> ruff 0.16.9 / black
+# 23.1.0) on a hosted Linux amd64 agent, then runs one check. Steps run in
+# parallel (no dependencies between them).
+agents:
+  queue: "linux-medium"
+
+steps:
+  - label: ":python: backend-lint"
+    key: "backend-lint"
+    command: "bash .buildkite/steps/backend-lint.sh"
+
+  - label: ":eslint: frontend-lint"
+    key: "frontend-lint"
+    command: "bash .buildkite/steps/frontend-lint.sh"
+    cache:
+      paths:
+        - "node_modules"
+        - "viz-lib/node_modules"
+      key: "pnpm-{{ checksum 'pnpm-lock.yaml' }}"
+
+  - label: ":jest: frontend-unit-tests"
+    key: "frontend-unit-tests"
+    command: "bash .buildkite/steps/frontend-unit-tests.sh"
+    cache:
+      paths:
+        - "node_modules"
+        - "viz-lib/node_modules"
+      key: "pnpm-{{ checksum 'pnpm-lock.yaml' }}"
