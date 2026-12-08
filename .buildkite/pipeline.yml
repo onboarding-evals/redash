@@ -28,3 +28,9 @@ steps:
         - "node_modules"
         - "viz-lib/node_modules"
       key: "pnpm-{{ checksum 'pnpm-lock.yaml' }}"
+
+  - label: ":postgres: backend-unit-tests"
+    key: "backend-unit-tests"
+    command: "bash .buildkite/steps/backend-unit-tests.sh"
+    agents:
+      queue: "linux-large"
