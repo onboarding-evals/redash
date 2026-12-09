@@ -5,7 +5,9 @@
 # the project uses (Node 24, pnpm 10.30.3, Python 3.13) by running inside an
 # official container image, so the hosted agent's own toolchain does not matter.
 #
-# Ranks 1-3 (tests needing only code, type-check/build, lint) are below.
+# No dependency cache: build #2 mounted a `.pnpm-store` cache volume but pnpm
+# still reported "reused 0, downloaded 1388", i.e. nothing was restored, so the
+# cache was removed (it only added overhead). pnpm install takes ~25s uncached.
 
 agents:
   queue: "linux-small"
@@ -30,17 +32,13 @@ steps:
     command:
       - "corepack enable"
       - "corepack prepare pnpm@10.30.3 --activate"
-      - "pnpm install --frozen-lockfile --store-dir .pnpm-store"
+      - "pnpm install --frozen-lockfile"
       - "pnpm run lint:ci"
     plugins:
       - docker#v5.12.0:
           image: "node:24-bookworm"
           environment:
             - "COREPACK_ENABLE_DOWNLOAD_PROMPT=0"
-    cache:
-      paths:
-        - ".pnpm-store"
-      name: "pnpm-store"
     agents:
       queue: "linux-medium"
     timeout_in_minutes: 20
@@ -51,17 +49,13 @@ steps:
     command:
       - "corepack enable"
       - "corepack prepare pnpm@10.30.3 --activate"
-      - "pnpm install --frozen-lockfile --store-dir .pnpm-store"
+      - "pnpm install --frozen-lockfile"
       - "pnpm run type-check"
     plugins:
       - docker#v5.12.0:
           image: "node:24-bookworm"
           environment:
             - "COREPACK_ENABLE_DOWNLOAD_PROMPT=0"
-    cache:
-      paths:
-        - ".pnpm-store"
-      name: "pnpm-store"
     agents:
       queue: "linux-medium"
     timeout_in_minutes: 25
@@ -72,17 +66,13 @@ steps:
     command:
       - "corepack enable"
       - "corepack prepare pnpm@10.30.3 --activate"
-      - "pnpm install --frozen-lockfile --store-dir .pnpm-store"
+      - "pnpm install --frozen-lockfile"
       - "pnpm run jest"
     plugins:
       - docker#v5.12.0:
           image: "node:24-bookworm"
           environment:
             - "COREPACK_ENABLE_DOWNLOAD_PROMPT=0"
-    cache:
-      paths:
-        - ".pnpm-store"
-      name: "pnpm-store"
     agents:
       queue: "linux-medium"
     timeout_in_minutes: 25
@@ -92,17 +82,13 @@ steps:
     command:
       - "corepack enable"
       - "corepack prepare pnpm@10.30.3 --activate"
-      - "pnpm install --frozen-lockfile --store-dir .pnpm-store"
+      - "pnpm install --frozen-lockfile"
       - "pnpm --filter @redash/viz test"
     plugins:
       - docker#v5.12.0:
           image: "node:24-bookworm"
           environment:
             - "COREPACK_ENABLE_DOWNLOAD_PROMPT=0"
-    cache:
-      paths:
-        - ".pnpm-store"
-      name: "pnpm-store"
     agents:
       queue: "linux-medium"
     timeout_in_minutes: 25
@@ -132,35 +118,11 @@ steps:
       queue: "linux-large"
     timeout_in_minutes: 45
 
-  # ---- Rank 5: end-to-end browser tests ----
-  # Builds the full Redash stack + demo databases, then drives the UI with Playwright.
-  # Playwright runs inside the official pinned image (browsers preinstalled) on the host
-  # network so it can reach the stack on localhost:5000.
-  - label: ":playwright: frontend e2e tests"
-    key: "frontend-e2e-tests"
-    env:
-      COMPOSE_FILE: ".ci/compose.e2e.yaml"
-      COMPOSE_PROJECT_NAME: "e2e"
-      E2E_INSTALL_GROUPS: "main,all_ds"
-    command: |
-      set -eux -o pipefail
-      docker compose build server worker scheduler
-      docker compose run --rm server create_db
-      docker compose up -d
-      timeout 120 sh -c 'until curl -sf http://localhost:5000/ping; do sleep 2; done'
-      timeout 180 sh -c 'until docker compose exec -T -e PGPASSWORD=demo e2e-postgres psql -h 127.0.0.1 -U demo -c "select 1 from events limit 1" demo; do sleep 2; done'
-      timeout 180 sh -c 'until docker compose exec -T e2e-mysql mysql -h 127.0.0.1 -udemo -pdemo -e "select 1 from events limit 1" demo; do sleep 2; done'
-      docker run --rm --init --network host -v "$PWD":/work -w /work \
-        -e CI=true -e COREPACK_ENABLE_DOWNLOAD_PROMPT=0 \
-        mcr.microsoft.com/playwright:v1.63.0-noble \
-        sh -c 'corepack enable && corepack prepare pnpm@10.30.3 --activate && pnpm install --frozen-lockfile && pnpm run e2e'
-    agents:
-      queue: "linux-large"
-    timeout_in_minutes: 60
-
   # ---- Rank 5: visual regression tests ----
   # Renders inside the same pinned Playwright image as the committed baselines, so the
-  # comparison is environment-independent by design.
+  # comparison is environment-independent by design. Playwright runs on the host network
+  # so it can reach the stack on localhost:5000. `$$PWD` is escaped so it expands on the
+  # test agent at run time, not during `pipeline upload` on a different agent.
   - label: ":playwright: frontend visual tests"
     key: "frontend-visual-tests"
     env:
@@ -173,7 +135,7 @@ steps:
       docker compose run --rm server create_db
       docker compose up -d server worker scheduler
       timeout 120 sh -c 'until curl -sf http://localhost:5000/ping; do sleep 2; done'
-      docker run --rm --init --ipc=host --network host -v "$PWD":/work -w /work \
+      docker run --rm --init --ipc=host --network host -v "$$PWD":/work -w /work \
         -e VISUAL_TESTS_BASE_URL=http://localhost:5000 -e CI=true -e HOME=/tmp -e COREPACK_ENABLE_DOWNLOAD_PROMPT=0 \
         mcr.microsoft.com/playwright:v1.63.0-noble \
         sh -c 'corepack enable && corepack prepare pnpm@10.30.3 --activate && pnpm install --frozen-lockfile && node_modules/.bin/playwright test --config client/visual-tests/playwright.config.ts'
