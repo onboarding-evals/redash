@@ -106,3 +106,77 @@ steps:
     agents:
       queue: "linux-medium"
     timeout_in_minutes: 25
+
+  # ---- Rank 4: tests needing a service started inside the build (postgres + redis) ----
+  # The project's main backend test suite. Runs inside the project's own Docker image
+  # (python:3.13 base, non-root `redash` user), exactly as .github/workflows/ci.yml does.
+  # docker compose runs on the hosted agent host (Docker is available there), not via a
+  # plugin. The coverage/junit upload steps from the GitHub workflow are dropped; the
+  # pytest run itself is kept.
+  - label: ":python: backend unit tests (pytest + postgres + redis)"
+    key: "backend-unit-tests"
+    env:
+      COMPOSE_FILE: ".ci/compose.ci.yaml"
+      COMPOSE_PROJECT_NAME: "redash"
+      COMPOSE_DOCKER_CLI_BUILD: "1"
+      DOCKER_BUILDKIT: "1"
+    command: |
+      set -eux -o pipefail
+      docker compose build --build-arg install_groups="main,all_ds,dev" --build-arg skip_frontend_build=true
+      docker compose up -d --wait postgres redis
+      docker compose -p redash run --rm redash manage version
+      docker compose -p redash run --rm postgres psql -h postgres -U postgres -c "create database tests;"
+      docker compose -p redash run --rm redash manage ds list_types
+      docker compose -p redash run --rm redash tests tests/
+    agents:
+      queue: "linux-large"
+    timeout_in_minutes: 45
+
+  # ---- Rank 5: end-to-end browser tests ----
+  # Builds the full Redash stack + demo databases, then drives the UI with Playwright.
+  # Playwright runs inside the official pinned image (browsers preinstalled) on the host
+  # network so it can reach the stack on localhost:5000.
+  - label: ":playwright: frontend e2e tests"
+    key: "frontend-e2e-tests"
+    env:
+      COMPOSE_FILE: ".ci/compose.e2e.yaml"
+      COMPOSE_PROJECT_NAME: "e2e"
+      E2E_INSTALL_GROUPS: "main,all_ds"
+    command: |
+      set -eux -o pipefail
+      docker compose build server worker scheduler
+      docker compose run --rm server create_db
+      docker compose up -d
+      timeout 120 sh -c 'until curl -sf http://localhost:5000/ping; do sleep 2; done'
+      timeout 180 sh -c 'until docker compose exec -T -e PGPASSWORD=demo e2e-postgres psql -h 127.0.0.1 -U demo -c "select 1 from events limit 1" demo; do sleep 2; done'
+      timeout 180 sh -c 'until docker compose exec -T e2e-mysql mysql -h 127.0.0.1 -udemo -pdemo -e "select 1 from events limit 1" demo; do sleep 2; done'
+      docker run --rm --init --network host -v "$PWD":/work -w /work \
+        -e CI=true -e COREPACK_ENABLE_DOWNLOAD_PROMPT=0 \
+        mcr.microsoft.com/playwright:v1.63.0-noble \
+        sh -c 'corepack enable && corepack prepare pnpm@10.30.3 --activate && pnpm install --frozen-lockfile && pnpm run e2e'
+    agents:
+      queue: "linux-large"
+    timeout_in_minutes: 60
+
+  # ---- Rank 5: visual regression tests ----
+  # Renders inside the same pinned Playwright image as the committed baselines, so the
+  # comparison is environment-independent by design.
+  - label: ":playwright: frontend visual tests"
+    key: "frontend-visual-tests"
+    env:
+      COMPOSE_FILE: ".ci/compose.visual-tests.yaml"
+      COMPOSE_PROJECT_NAME: "visual-tests"
+      REDASH_FEATURE_ALLOW_CUSTOM_JS_VISUALIZATIONS: "true"
+    command: |
+      set -eux -o pipefail
+      docker compose build server worker scheduler
+      docker compose run --rm server create_db
+      docker compose up -d server worker scheduler
+      timeout 120 sh -c 'until curl -sf http://localhost:5000/ping; do sleep 2; done'
+      docker run --rm --init --ipc=host --network host -v "$PWD":/work -w /work \
+        -e VISUAL_TESTS_BASE_URL=http://localhost:5000 -e CI=true -e HOME=/tmp -e COREPACK_ENABLE_DOWNLOAD_PROMPT=0 \
+        mcr.microsoft.com/playwright:v1.63.0-noble \
+        sh -c 'corepack enable && corepack prepare pnpm@10.30.3 --activate && pnpm install --frozen-lockfile && node_modules/.bin/playwright test --config client/visual-tests/playwright.config.ts'
+    agents:
+      queue: "linux-large"
+    timeout_in_minutes: 60
