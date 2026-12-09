@@ -1,0 +1,108 @@
+# Buildkite pipeline for Redash.
+#
+# Mirrors the checks in .github/workflows/ci.yml, ranked by how much value they
+# add on every pull request. Each check is its own step, pinned to the versions
+# the project uses (Node 24, pnpm 10.30.3, Python 3.13) by running inside an
+# official container image, so the hosted agent's own toolchain does not matter.
+#
+# Ranks 1-3 (tests needing only code, type-check/build, lint) are below.
+
+agents:
+  queue: "linux-small"
+
+steps:
+  # ---- Rank 3: lint ----
+  - label: ":python: backend lint (ruff + black)"
+    key: "backend-lint"
+    command:
+      - "python -m pip install --quiet black==23.1.0 ruff==0.16.9"
+      - "ruff check ."
+      - "black --check ."
+    plugins:
+      - docker#v5.12.0:
+          image: "python:3.13-bookworm"
+    agents:
+      queue: "linux-small"
+    timeout_in_minutes: 15
+
+  - label: ":biome: frontend lint (biome ci)"
+    key: "frontend-lint"
+    command:
+      - "corepack enable"
+      - "corepack prepare pnpm@10.30.3 --activate"
+      - "pnpm install --frozen-lockfile --store-dir .pnpm-store"
+      - "pnpm run lint:ci"
+    plugins:
+      - docker#v5.12.0:
+          image: "node:24-bookworm"
+          environment:
+            - "COREPACK_ENABLE_DOWNLOAD_PROMPT=0"
+    cache:
+      paths:
+        - ".pnpm-store"
+      name: "pnpm-store"
+    agents:
+      queue: "linux-medium"
+    timeout_in_minutes: 20
+
+  # ---- Rank 2: type-check (the TypeScript "build"/compile step) ----
+  - label: ":typescript: frontend type-check (tsc)"
+    key: "frontend-type-check"
+    command:
+      - "corepack enable"
+      - "corepack prepare pnpm@10.30.3 --activate"
+      - "pnpm install --frozen-lockfile --store-dir .pnpm-store"
+      - "pnpm run type-check"
+    plugins:
+      - docker#v5.12.0:
+          image: "node:24-bookworm"
+          environment:
+            - "COREPACK_ENABLE_DOWNLOAD_PROMPT=0"
+    cache:
+      paths:
+        - ".pnpm-store"
+      name: "pnpm-store"
+    agents:
+      queue: "linux-medium"
+    timeout_in_minutes: 25
+
+  # ---- Rank 1: unit tests needing only the code ----
+  - label: ":jest: frontend unit tests (app)"
+    key: "frontend-unit-tests"
+    command:
+      - "corepack enable"
+      - "corepack prepare pnpm@10.30.3 --activate"
+      - "pnpm install --frozen-lockfile --store-dir .pnpm-store"
+      - "pnpm run jest"
+    plugins:
+      - docker#v5.12.0:
+          image: "node:24-bookworm"
+          environment:
+            - "COREPACK_ENABLE_DOWNLOAD_PROMPT=0"
+    cache:
+      paths:
+        - ".pnpm-store"
+      name: "pnpm-store"
+    agents:
+      queue: "linux-medium"
+    timeout_in_minutes: 25
+
+  - label: ":jest: viz-lib unit tests"
+    key: "viz-unit-tests"
+    command:
+      - "corepack enable"
+      - "corepack prepare pnpm@10.30.3 --activate"
+      - "pnpm install --frozen-lockfile --store-dir .pnpm-store"
+      - "pnpm --filter @redash/viz test"
+    plugins:
+      - docker#v5.12.0:
+          image: "node:24-bookworm"
+          environment:
+            - "COREPACK_ENABLE_DOWNLOAD_PROMPT=0"
+    cache:
+      paths:
+        - ".pnpm-store"
+      name: "pnpm-store"
+    agents:
+      queue: "linux-medium"
+    timeout_in_minutes: 25
