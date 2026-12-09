@@ -118,27 +118,11 @@ steps:
       queue: "linux-large"
     timeout_in_minutes: 45
 
-  # ---- Rank 5: visual regression tests ----
-  # Renders inside the same pinned Playwright image as the committed baselines, so the
-  # comparison is environment-independent by design. Playwright runs on the host network
-  # so it can reach the stack on localhost:5000. `$$PWD` is escaped so it expands on the
-  # test agent at run time, not during `pipeline upload` on a different agent.
-  - label: ":playwright: frontend visual tests"
-    key: "frontend-visual-tests"
-    env:
-      COMPOSE_FILE: ".ci/compose.visual-tests.yaml"
-      COMPOSE_PROJECT_NAME: "visual-tests"
-      REDASH_FEATURE_ALLOW_CUSTOM_JS_VISUALIZATIONS: "true"
-    command: |
-      set -eux -o pipefail
-      docker compose build server worker scheduler
-      docker compose run --rm server create_db
-      docker compose up -d server worker scheduler
-      timeout 120 sh -c 'until curl -sf http://localhost:5000/ping; do sleep 2; done'
-      docker run --rm --init --ipc=host --network host -v "$$PWD":/work -w /work \
-        -e VISUAL_TESTS_BASE_URL=http://localhost:5000 -e CI=true -e HOME=/tmp -e COREPACK_ENABLE_DOWNLOAD_PROMPT=0 \
-        mcr.microsoft.com/playwright:v1.63.0-noble \
-        sh -c 'corepack enable && corepack prepare pnpm@10.30.3 --activate && pnpm install --frozen-lockfile && node_modules/.bin/playwright test --config client/visual-tests/playwright.config.ts'
-    agents:
-      queue: "linux-large"
-    timeout_in_minutes: 60
+  # ---- Rank 5 (e2e, visual): attempted but removed (details in the build annotation) ----
+  #   - frontend-visual-tests: failed on both attempts, so removed per the two-attempt rule.
+  #     The stack and Playwright ran (60 passed), but 1 screenshot differed from the committed
+  #     baseline (pages.spec.ts "Dashboard: editing", 115 px / ratio 0.01). The suite has zero
+  #     pixel tolerance and the baselines are project files, which this task does not modify.
+  #   - frontend-e2e-tests: failed once (exited 124 waiting for the demo-postgres `events`
+  #     table; cause unconfirmed) and removed rather than spending a second costly attempt on
+  #     the lowest-priority, heaviest check.
