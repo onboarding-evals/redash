@@ -1,0 +1,128 @@
+# Buildkite pipeline for Redash.
+#
+# Mirrors the checks in .github/workflows/ci.yml, ranked by how much value they
+# add on every pull request. Each check is its own step, pinned to the versions
+# the project uses (Node 24, pnpm 10.30.3, Python 3.13) by running inside an
+# official container image, so the hosted agent's own toolchain does not matter.
+#
+# No dependency cache: build #2 mounted a `.pnpm-store` cache volume but pnpm
+# still reported "reused 0, downloaded 1388", i.e. nothing was restored, so the
+# cache was removed (it only added overhead). pnpm install takes ~25s uncached.
+
+agents:
+  queue: "linux-small"
+
+steps:
+  # ---- Rank 3: lint ----
+  - label: ":python: backend lint (ruff + black)"
+    key: "backend-lint"
+    command:
+      - "python -m pip install --quiet black==23.1.0 ruff==0.16.9"
+      - "ruff check ."
+      - "black --check ."
+    plugins:
+      - docker#v5.12.0:
+          image: "python:3.13-bookworm"
+    agents:
+      queue: "linux-small"
+    timeout_in_minutes: 15
+
+  - label: ":biome: frontend lint (biome ci)"
+    key: "frontend-lint"
+    command:
+      - "corepack enable"
+      - "corepack prepare pnpm@10.30.3 --activate"
+      - "pnpm install --frozen-lockfile"
+      - "pnpm run lint:ci"
+    plugins:
+      - docker#v5.12.0:
+          image: "node:24-bookworm"
+          environment:
+            - "COREPACK_ENABLE_DOWNLOAD_PROMPT=0"
+    agents:
+      queue: "linux-medium"
+    timeout_in_minutes: 20
+
+  # ---- Rank 2: type-check (the TypeScript "build"/compile step) ----
+  - label: ":typescript: frontend type-check (tsc)"
+    key: "frontend-type-check"
+    command:
+      - "corepack enable"
+      - "corepack prepare pnpm@10.30.3 --activate"
+      - "pnpm install --frozen-lockfile"
+      - "pnpm run type-check"
+    plugins:
+      - docker#v5.12.0:
+          image: "node:24-bookworm"
+          environment:
+            - "COREPACK_ENABLE_DOWNLOAD_PROMPT=0"
+    agents:
+      queue: "linux-medium"
+    timeout_in_minutes: 25
+
+  # ---- Rank 1: unit tests needing only the code ----
+  - label: ":jest: frontend unit tests (app)"
+    key: "frontend-unit-tests"
+    command:
+      - "corepack enable"
+      - "corepack prepare pnpm@10.30.3 --activate"
+      - "pnpm install --frozen-lockfile"
+      - "pnpm run jest"
+    plugins:
+      - docker#v5.12.0:
+          image: "node:24-bookworm"
+          environment:
+            - "COREPACK_ENABLE_DOWNLOAD_PROMPT=0"
+    agents:
+      queue: "linux-medium"
+    timeout_in_minutes: 25
+
+  - label: ":jest: viz-lib unit tests"
+    key: "viz-unit-tests"
+    command:
+      - "corepack enable"
+      - "corepack prepare pnpm@10.30.3 --activate"
+      - "pnpm install --frozen-lockfile"
+      - "pnpm --filter @redash/viz test"
+    plugins:
+      - docker#v5.12.0:
+          image: "node:24-bookworm"
+          environment:
+            - "COREPACK_ENABLE_DOWNLOAD_PROMPT=0"
+    agents:
+      queue: "linux-medium"
+    timeout_in_minutes: 25
+
+  # ---- Rank 4: tests needing a service started inside the build (postgres + redis) ----
+  # The project's main backend test suite. Runs inside the project's own Docker image
+  # (python:3.13 base, non-root `redash` user), exactly as .github/workflows/ci.yml does.
+  # docker compose runs on the hosted agent host (Docker is available there), not via a
+  # plugin. The coverage/junit upload steps from the GitHub workflow are dropped; the
+  # pytest run itself is kept.
+  - label: ":python: backend unit tests (pytest + postgres + redis)"
+    key: "backend-unit-tests"
+    env:
+      COMPOSE_FILE: ".ci/compose.ci.yaml"
+      COMPOSE_PROJECT_NAME: "redash"
+      COMPOSE_DOCKER_CLI_BUILD: "1"
+      DOCKER_BUILDKIT: "1"
+    command: |
+      set -eux -o pipefail
+      docker compose build --build-arg install_groups="main,all_ds,dev" --build-arg skip_frontend_build=true
+      docker compose up -d --wait postgres redis
+      docker compose -p redash run --rm redash manage version
+      docker compose -p redash run --rm postgres psql -h postgres -U postgres -c "create database tests;"
+      docker compose -p redash run --rm redash manage ds list_types
+      docker compose -p redash run --rm redash tests tests/
+    agents:
+      queue: "linux-large"
+    timeout_in_minutes: 45
+
+  # ---- Rank 5 (e2e, visual): attempted but removed (details in the build annotation) ----
+  #   - frontend-visual-tests: failed on both attempts, so removed per the two-attempt rule.
+  #     The stack and Playwright ran (60 passed), but 1 screenshot differed from the committed
+  #     baseline (pages.spec.ts "Dashboard: editing", 115 px / ratio 0.01). The suite has zero
+  #     pixel tolerance and the baselines are project files, which this task does not modify.
+  #   - frontend-e2e-tests: failed once (exited 124 waiting for the demo-postgres `events`
+  #     table; cause unconfirmed) and removed rather than spending a second costly attempt on
+  #     the lowest-priority, heaviest check.
